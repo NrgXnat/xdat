@@ -28,6 +28,7 @@ import org.nrg.framework.exceptions.NrgServiceRuntimeException;
 import org.nrg.framework.utilities.StreamUtils;
 import org.nrg.xdat.XDAT;
 import org.nrg.xdat.schema.SchemaElement;
+import org.nrg.xdat.security.helpers.Roles;
 import org.nrg.xdat.security.helpers.Users;
 import org.nrg.xdat.security.user.exceptions.InvalidCsrfException;
 import org.nrg.xdat.security.user.exceptions.UserInitException;
@@ -56,6 +57,7 @@ import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.servlet.http.Cookie;
 import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
 import javax.servlet.http.HttpSession;
 
 /**
@@ -246,6 +248,49 @@ public abstract class SecureAction extends VelocitySecureAction {
     }
 
     public boolean allowGuestAccess() {
+        return true;
+    }
+
+    /**
+     * Refuses a request that is not a POST, for an action that must only run from a submitted form.
+     *
+     * <p>An action that may only run from a submitted form calls this first and returns if it answers true.</p>
+     *
+     * @param data The request.
+     *
+     * @return <b>true</b> if the request was refused, <b>false</b> if it is a POST and may go on.
+     */
+    protected boolean refuseUnlessPost(final RunData data) {
+        if (isPost(data.getRequest())) {
+            return false;
+        }
+        log.warn("Refused a {} request to the action {}, which only runs from a submitted form.", data.getRequest().getMethod(), getClass().getSimpleName());
+        data.getResponse().setStatus(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
+        data.setMessage("This action only runs from a submitted form.");
+        data.setScreenTemplate("Error.vm");
+        return true;
+    }
+
+    static boolean isPost(final HttpServletRequest request) {
+        return StringUtils.equalsIgnoreCase("POST", request.getMethod());
+    }
+
+    /**
+     * Refuses a request from anyone who is not a site administrator, with a 403.
+     *
+     * @param data The request.
+     *
+     * @return <b>true</b> if the request was refused, <b>false</b> if the user is a site administrator.
+     *
+     * @throws IOException When the error response can't be sent.
+     */
+    protected boolean refuseUnlessSiteAdmin(final RunData data) throws IOException {
+        final UserI user = XDAT.getUserDetails();
+        if (user != null && Roles.isSiteAdmin(user)) {
+            return false;
+        }
+        log.warn("Refused a request to the action {} from {}, who is not a site administrator.", getClass().getSimpleName(), user != null ? user.getUsername() : "an unknown user");
+        data.getResponse().sendError(HttpServletResponse.SC_FORBIDDEN);
         return true;
     }
 

@@ -17,6 +17,7 @@ import org.apache.tools.tar.TarOutputStream;
 import org.nrg.xft.event.EventMetaI;
 import org.nrg.xft.event.EventUtils;
 import org.nrg.xft.utils.FileUtils;
+import org.nrg.xft.utils.WithinFolder;
 
 import java.io.*;
 import java.nio.file.Paths;
@@ -60,12 +61,14 @@ public class TarUtils implements ZipI {
     public List<File> extract(final InputStream is, final String dir, final boolean overwrite, final EventMetaI ci) throws IOException {
         final File dest = new File(dir);
         dest.mkdirs();
+        final WithinFolder within = new WithinFolder(dest);
 
         final List<File> extractedFiles = new ArrayList<>();
         try (final TarInputStream tis = _compressionMethod == ZipOutputStream.DEFLATED ? new TarInputStream(new GZIPInputStream(is)) : new TarInputStream(is)) {
             TarEntry te = tis.getNextEntry();
             while (te != null) {
-                File destPath = new File(dest, te.getName());
+                // As for a zip: an entry is written only inside the folder the archive is extracted into.
+                File destPath = ZipUtils.entryFile(within, te.getName(), new File(dest, te.getName()));
                 if (te.isDirectory()) {
                     destPath.mkdirs();
                 } else {
@@ -96,22 +99,38 @@ public class TarUtils implements ZipI {
         return _duplicates;
     }
 
-    public void extract(File f, String dir, boolean deleteZip) throws IOException {
+    /**
+     * Reads the archive, through the gzip decoder when this is a gzipped tar.
+     */
+    private TarInputStream open(final File archive) throws IOException {
+        final InputStream in = new FileInputStream(archive);
+        return _compressionMethod == ZipOutputStream.DEFLATED ? new TarInputStream(new GZIPInputStream(in)) : new TarInputStream(in);
+    }
 
-        InputStream is = new FileInputStream(f);
-        if (_compressionMethod == ZipOutputStream.DEFLATED) {
-            is = new GZIPInputStream(is);
-        }
+    public void extract(File f, String dir, boolean deleteZip) throws IOException {
 
         File dest = new File(dir);
         dest.mkdirs();
 
-        TarInputStream tis = new TarInputStream(is);
+        // The whole archive is refused if any entry's name leads outside of the folder, so nothing is written
+        // when one does. The file is read twice, as the zip path reads it twice for the same reason.
+        final WithinFolder within = new WithinFolder(dest);
+        try (final TarInputStream scan = open(f)) {
+            for (TarEntry entry = scan.getNextEntry(); entry != null; entry = scan.getNextEntry()) {
+                ZipUtils.requireInside(within, entry.getName());
+            }
+        }
+
+        TarInputStream tis = open(f);
 
         TarEntry te = tis.getNextEntry();
 
         while (te != null) {
             File destPath = new File(dest.toString() + File.separatorChar + te.getName());
+            if (te.getName().contains("..")) {
+                // A name with a ".." part is written to the path the scan above checked, as for a stream.
+                destPath = ZipUtils.entryFile(within, te.getName(), destPath);
+            }
             if (te.isDirectory()) {
                 destPath.mkdirs();
             } else {

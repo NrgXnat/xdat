@@ -259,6 +259,8 @@ public class ThemeServiceImpl implements ThemeService {
         try (final ZipInputStream zipIn = new ZipInputStream(inputStream)) {
             ZipEntry entry;
             while ((entry = zipIn.getNextEntry()) != null) {  // iterate over entries in the zip file
+                // An entry is written only inside the themes folder.
+                org.nrg.xft.utils.FileUtils.resolveWithin(new File(this.getThemesPath()), entry.getName());
                 final String filePath = this.getThemesPath() + File.separator + entry.getName();
                 if (!entry.isDirectory()) {  // if the entry is a file, extract it      // TODO: Make sure we get a directory the first iteration through (fail otherwise) so that no files get dumped in the root themes directory
                     extractFile(zipIn, filePath);

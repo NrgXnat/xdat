@@ -20,6 +20,8 @@ import org.nrg.xft.event.EventMetaI;
 import org.nrg.xft.event.EventUtils;
 import org.nrg.xft.utils.FileUtils;
 import org.nrg.xft.utils.fileExtraction.Format;
+import org.nrg.xft.utils.UnsafePathException;
+import org.nrg.xft.utils.WithinFolder;
 
 import java.io.*;
 import java.nio.file.Files;
@@ -228,9 +230,22 @@ public class ZipUtils implements ZipI {
                 setOwningTarget(new Target());
             }
         }
+        // Ant's unzip task writes an entry wherever its name leads, so every name is checked before any is written.
+        // The names are read with Ant's own zip reader, set up as the task sets it up, so the names that are
+        // checked are the names that are written: a name that isn't UTF-8 is read the same lenient way here.
+        final File                         destinationFolder = new File(destination);
+        final WithinFolder                 within            = new WithinFolder(destinationFolder);
+        final org.apache.tools.zip.ZipFile zip               = new org.apache.tools.zip.ZipFile(archive, "UTF8", true);
+        try {
+            for (final Enumeration<org.apache.tools.zip.ZipEntry> entries = zip.getEntries(); entries.hasMoreElements(); ) {
+                requireInsideAsAntResolves(destinationFolder, within, entries.nextElement().getName());
+            }
+        } finally {
+            zip.close();
+        }
         Expander expander = new Expander();
         expander.setSrc(archive);
-        expander.setDest(new File(destination));
+        expander.setDest(destinationFolder);
         expander.execute();
 
         if (deleteOnExtract) {
@@ -259,6 +274,8 @@ public class ZipUtils implements ZipI {
         if (!destinationFolder.exists()) {
             destinationFolder.mkdirs();
         }
+        // One for the whole archive, so a folder that many entries are in is resolved once, not once for each.
+        final WithinFolder within = new WithinFolder(destinationFolder);
 
         // Loop over all of the entries in the zip file
         //  Create a ZipInputStream to read the zip file
@@ -266,8 +283,11 @@ public class ZipUtils implements ZipI {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 final String name = entry.getName();
+                // An entry is written only inside the folder the archive is extracted into. A name such as ../x
+                // would otherwise climb out of it, and a link already in the folder could lead out of it.
+                final File written = entryFile(within, name, new File(destination, name));
                 if (!entry.isDirectory()) {
-                    final File f = new File(destination, name);
+                    final File f = written;
 
                     if (f.exists() && !overwrite) {
                         _duplicates.add(name);
@@ -283,7 +303,7 @@ public class ZipUtils implements ZipI {
                         extractedFiles.put(name, absolute);
                     }
                 } else {
-                    final File subfolder = new File(destination, name);
+                    final File subfolder = written;
                     if (!subfolder.exists()) {
                         subfolder.mkdirs();
                     }
@@ -293,6 +313,85 @@ public class ZipUtils implements ZipI {
             zis.closeEntry();
         }
         return extractedFiles;
+    }
+
+    /**
+     * Checks that an archive entry's name leads to a place inside the folder the archive is extracted into,
+     * following any links already in the folder.
+     *
+     * @param destination The folder the archive is extracted into. One instance serves all of an archive's entries.
+     * @param entryName   The entry's name.
+     *
+     * @return The path that was checked: the name joined to the folder, without its <b>.</b> and <b>..</b> parts.
+     *
+     * @throws UnsafePathException When the name leads outside of the folder.
+     */
+    static File requireInside(final WithinFolder destination, final String entryName) throws UnsafePathException {
+        try {
+            return destination.resolve(entryName);
+        } catch (UnsafePathException e) {
+            // The reason is kept. A name that leads out of the folder, a name that isn't valid and a name that can't
+            // be resolved, such as one through a link that leads nowhere, are different things to whoever reads it.
+            final UnsafePathException refused = new UnsafePathException("An entry in the archive was refused. " + e.getMessage());
+            refused.initCause(e);
+            throw refused;
+        }
+    }
+
+    /**
+     * Checks an entry's name as {@link #requireInside(WithinFolder, String)} does, and gives the file to write the
+     * entry to.
+     *
+     * <p>That is the name joined to the folder, where an entry was always written, unless the name has a <b>..</b>
+     * part. The check takes such a part out of the name, along with the folder before it. The file system doesn't:
+     * it goes into that folder first, through a link if the folder is one, and climbs from where the link led, which
+     * the check never looked at. So an entry with such a name is written to the path that was checked.</p>
+     *
+     * @param destination The folder the archive is extracted into. One instance serves all of an archive's entries.
+     * @param entryName   The entry's name.
+     * @param joined      The name joined to the folder.
+     *
+     * @return The file to write the entry to.
+     *
+     * @throws UnsafePathException When the name leads outside of the folder.
+     */
+    static File entryFile(final WithinFolder destination, final String entryName, final File joined) throws UnsafePathException {
+        final File checked = requireInside(destination, entryName);
+        if (entryName.contains("..")) {
+            for (final Path part : joined.toPath()) {
+                if (part.toString().equals("..")) {
+                    return checked;
+                }
+            }
+        }
+        return joined;
+    }
+
+    /**
+     * Checks an entry's name as {@link #requireInside(WithinFolder, String)} does, for an archive that Ant's unzip task
+     * extracts. The task reads a name its own way: a backslash is a folder separator on every platform, and an
+     * absolute name is used as it is, not joined to the folder. So the name is resolved the way the task resolves
+     * it, and where that leads has to be inside the folder.
+     *
+     * @param destination The folder the archive is extracted into.
+     * @param within      The same folder, as the one instance that serves all of the archive's entries.
+     * @param entryName   The entry's name.
+     *
+     * @throws UnsafePathException When the task would write the entry outside of the folder.
+     */
+    static void requireInsideAsAntResolves(final File destination, final WithinFolder within, final String entryName) throws UnsafePathException {
+        final Path folder = destination.getAbsoluteFile().toPath().normalize();
+        final Path target;
+        try {
+            target = org.apache.tools.ant.util.FileUtils.getFileUtils().resolveFile(folder.toFile(), entryName).toPath();
+        } catch (RuntimeException e) {
+            // Ant refuses a name it can't make a path of, such as one that climbs above the root folder.
+            throw new UnsafePathException("An entry in the archive was refused. The path is not valid.");
+        }
+        if (!target.startsWith(folder)) {
+            throw new UnsafePathException("An entry in the archive was refused. The path leads outside of the folder it has to stay in.");
+        }
+        requireInside(within, folder.relativize(target).toString());
     }
 
     public static void Unzip(File f) throws IOException {

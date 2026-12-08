@@ -264,9 +264,19 @@
             <artifactId>junit</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- The tests mock static methods and constructors, which needs Mockito's inline mock maker. 4.11 is the
+             last line that runs on Java 8. The version is set here, for this module's tests only: the parent's
+             mockito.version stays as it is, since plugins build against it. -->
         <dependency>
             <groupId>org.mockito</groupId>
-            <artifactId>mockito-all</artifactId>
+            <artifactId>mockito-core</artifactId>
+            <version>4.11.0</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-inline</artifactId>
+            <version>4.11.0</version>
             <scope>test</scope>
         </dependency>
         <dependency>

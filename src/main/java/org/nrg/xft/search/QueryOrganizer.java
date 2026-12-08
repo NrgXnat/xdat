@@ -14,6 +14,7 @@ import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.nrg.xdat.display.*;
+import org.nrg.xdat.exceptions.InvalidSearchException;
 import org.nrg.xdat.schema.SchemaElement;
 import org.nrg.xdat.schema.SchemaField;
 import org.nrg.xdat.search.ElementCriteria;
@@ -416,7 +417,7 @@ public class QueryOrganizer implements QueryOrganizerI{
             try {
                 String[] layers = GenericWrapperElement.TranslateXMLPathToTables(s);
                 addFieldToJoin(layers);
-            } catch (FieldNotFoundException e) {
+            } catch (FieldNotFoundException | IllegalAccessException | InvalidSearchException e) {
             	throw e;
             } catch (Exception e) {
                 log.error("",e);
@@ -865,6 +866,8 @@ public class QueryOrganizer implements QueryOrganizerI{
                 _rootQueries.put(e.getXSIType(),cachedQ);
                 return cachedQ.getAlias();
             }
+        } catch (IllegalAccessException | InvalidSearchException e) {
+            throw e;
         } catch (XFTInitException e) {
             log.error("An error occurred accessing XFT", e);
             return null;
@@ -1028,8 +1031,10 @@ public class QueryOrganizer implements QueryOrganizerI{
         } catch (IllegalAccessException e1) {
             log.error("", e1);
             throw e1;
+        } catch (InvalidSearchException e1) {
+            throw e1;
         } catch (Exception e1) {
-            log.error("", e1);
+            throw permissionFilterFailed(e, e1);
         }
 
         return sql_name;
@@ -1155,11 +1160,29 @@ public class QueryOrganizer implements QueryOrganizerI{
         } catch (IllegalAccessException e1) {
             log.error("", e1);
             throw e1;
+        } catch (InvalidSearchException e1) {
+            throw e1;
         } catch (Exception e1) {
-            log.error("", e1);
+            throw permissionFilterFailed(e, e1);
         }
+    }
 
-        return sql_name;
+    /**
+     * Fails a root query whose permission filter couldn't be built. The table on its own has no permission filter, so
+     * the query fails instead. A criterion that the search rules refuse isn't such a failure: it reaches the caller as
+     * an {@link InvalidSearchException}, which says why the search can't run.
+     *
+     * @param element The element the root query is for.
+     * @param cause   What went wrong.
+     *
+     * @return The exception to throw.
+     */
+    private static IllegalAccessException permissionFilterFailed(final GenericWrapperElement element, final Exception cause) {
+        final String message = "Unable to build the permission filter for " + element.getFullXMLName() + ", so the query can't run";
+        log.error(message, cause);
+        final IllegalAccessException exception = new IllegalAccessException(message);
+        exception.initCause(cause);
+        return exception;
     }
 
     private Boolean hasPublicData(){
